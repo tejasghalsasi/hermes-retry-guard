@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest pyyaml
+
+      - name: Run tests
+        run: pytest tests -q
+
+      # Assumes `hermes-agent` is published on PyPI under that distribution
+      # name (matching NousResearch/hermes-agent's pyproject.toml) and exposes
+      # the `hermes` CLI entrypoint. If Hermes is not yet on PyPI for the
+      # target release, install it from the hermes-agent repo instead.
+      - name: Install Hermes
+        run: python -m pip install hermes-agent
+
+      # Validates plugin.yaml, hook registration, capabilities, and the
+      # install security scan against the plugin in the repository root.
+      - name: Validate plugin
+        run: hermes plugins validate .

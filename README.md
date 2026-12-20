@@ -1,0 +1,91 @@
+# hermes-retry-guard
+
+A standalone Hermes plugin that makes retrying an uncertain tool call deliberate.
+When a tool call ends with a result that looks like an uncertain outcome (timeout,
+connection reset, broken pipe, HTTP 502-504, interrupted), the plugin remembers the
+tool name and normalized arguments. If the agent then retries the same tool with the
+same arguments within the window (default 120 seconds), `pre_tool_call` returns a
+block directive asking the agent to verify the current state (read it back) or change
+the arguments. After one warning the identical retry is allowed, so the agent is
+never trapped. The plugin registers only hooks, has no third-party dependencies, and
+makes no network calls or file writes.
+
+## How it works
+
+- Registers only two hooks: `pre_tool_call` and `post_tool_call`. No tools, no
+  middleware, no environment variables, no dependencies.
+- `post_tool_call` inspects the tool result with a best-effort string heuristic for
+  uncertain outcomes (timeout, connection reset, broken pipe, 502, 503, 504,
+  interrupted, and similar). Matching calls are recorded as
+  `(tool_name, normalized_args)` in memory.
+- `pre_tool_call` checks whether the same tool is being called with the same
+  arguments while an uncertain record is live (default 120 s) and has not yet been
+  warned about. The first such retry returns a block directive with guidance and
+  marks the record as warned.
+- A second identical retry is allowed, so a loop cannot trap the agent.
+- A clean later result from `post_tool_call` clears the record for that tool and
+  arguments.
+- State is in-memory per process, bounded to 512 entries; entries expire after the
+  window.
+
+## Install
+
+```bash
+hermes plugins install tejasghalsasi/hermes-retry-guard
+```
+
+Or, once listed in the Hermes plugin catalog, by name:
+
+```bash
+hermes plugins install hermes-retry-guard
+```
+
+## What it blocks
+
+Block directive returned from `pre_tool_call` (verbatim):
+
+```json
+{
+  "action": "block",
+  "message": "The previous identical call ended in an uncertain outcome and may have taken effect; verify the current state by reading it back or change the arguments before retrying."
+}
+```
+
+## Configuration
+
+No `config_schema` and no environment variables. Two module constants in
+`__init__.py` control behavior:
+
+- `WINDOW_SECONDS = 120` — how long an uncertain record stays live.
+- `MAX_ENTRIES = 512` — maximum number of records kept in memory.
+
+## Limitations
+
+- Best-effort string heuristic on the tool result: it can miss an uncertain outcome
+  worded differently and can flag a clean result that merely mentions one of the
+  phrases.
+- It does not know whether a side effect actually happened.
+- State is per process and is not shared across processes or sessions.
+- After one warning the identical retry is allowed by design; this is a guard rail,
+  not a hard lock.
+
+## Security and privacy
+
+- No network calls, no file writes, no secrets or credentials, no telemetry.
+- No third-party dependencies.
+- No self-update logic; the catalog's exact commit SHA pin is the trust model.
+- No runtime overrides of Hermes core; it only uses the public hook API.
+
+## Development
+
+```bash
+pip install pytest pyyaml
+pytest tests -q
+hermes plugins validate .
+```
+
+The GitHub Actions workflow runs the same checks on push and pull request.
+
+## License
+
+MIT

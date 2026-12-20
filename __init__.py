@@ -66,8 +66,8 @@ _BLOCK_MESSAGE = (
 
 # (session_id, task_id, tool_name, canonical_args) -> {"status": "uncertain" | "warned", "ts": float}
 _state: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-# (session_id, task_id, tool_call_id) -> {"pre_key": state key | None, "posted": bool, "ts": float}
-_calls: dict[tuple[str, str, str], dict[str, Any]] = {}
+# (session_id, task_id, tool_name, tool_call_id) -> {"pre_key": state key | None, "posted": bool, "ts": float}
+_calls: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 _lock = threading.Lock()
 
 
@@ -195,19 +195,30 @@ def _scoped_key(
     return (session, task, base[0], base[1])
 
 
-def _call_key(session_id: Any, task_id: Any, tool_call_id: Any) -> Optional[tuple[str, str, str]]:
-    """Build the per-call correlation key, or None when no call id is available."""
+def _call_key(
+    session_id: Any, task_id: Any, tool_name: Any, tool_call_id: Any
+) -> Optional[tuple[str, str, str, str]]:
+    """Build the per-call correlation key, or None when no call id is available.
+
+    The tool name is part of the key so a (synthetic) tool_call_id reused for two
+    different tools cannot correlate one tool's post to the other tool's pre.
+    """
     call_id = _normalize_signal(tool_call_id)
     if not call_id:
         return None
     session, task = _scope_of(session_id, task_id)
-    return (session, task, call_id)
+    return (session, task, _normalize_signal(tool_name), call_id)
 
 
 def _prune_locked(now: float) -> None:
     stale = [k for k, v in _state.items() if now - v["ts"] > WINDOW_SECONDS]
     for k in stale:
         del _state[k]
+    # Drop settled call correlations once they age out; unposted records stay until
+    # the bounded-capacity eviction so a long-running call keeps its pre/post link.
+    stale_calls = [k for k, v in _calls.items() if v.get("posted") and now - v["ts"] > WINDOW_SECONDS]
+    for k in stale_calls:
+        del _calls[k]
 
 
 def _evict_oldest_locked() -> None:
@@ -248,7 +259,7 @@ def _on_pre_tool_call(
                 return {"action": "block", "message": _BLOCK_MESSAGE}
             # Remember the args the model actually called with; core may coerce or
             # rewrite them before dispatching and pass the final shape to post_tool_call.
-            call_key = _call_key(session_id, task_id, tool_call_id)
+            call_key = _call_key(session_id, task_id, tool_name, tool_call_id)
             if call_key is not None:
                 call: Optional[dict[str, Any]] = _calls.get(call_key)
                 if call is None:
@@ -327,7 +338,7 @@ def _on_post_tool_call(
             # live uncertain record on it, but still honor structured signals.
             return
         now = time.time()
-        call_key = _call_key(session_id, task_id, tool_call_id)
+        call_key = _call_key(session_id, task_id, tool_name, tool_call_id)
         with _lock:
             _prune_locked(now)
             effective_key: tuple[str, str, str, str] = key

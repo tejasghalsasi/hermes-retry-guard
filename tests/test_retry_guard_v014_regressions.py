@@ -174,3 +174,28 @@ def test_call_correlation_state_is_bounded():
             tool_name="terminal", args=args, result="ok", tool_call_id=call_id
         )
     assert len(plugin._calls) <= plugin.MAX_ENTRIES
+
+
+def test_same_tool_call_id_on_two_tools_does_not_correlate():
+    args_a = {"command": "echo hi"}
+    args_b = {"path": "a.txt"}
+
+    plugin._on_pre_tool_call(tool_name="terminal", args=args_a, tool_call_id="call-1")
+    plugin._on_pre_tool_call(tool_name="read_file", args=args_b, tool_call_id="call-1")
+    # terminal's outcome must resolve against terminal's own pre record, not read_file's.
+    plugin._on_post_tool_call(
+        tool_name="terminal", args=args_a, result="timed out", status="timeout",
+        tool_call_id="call-1",
+    )
+
+    assert plugin._on_pre_tool_call(tool_name="terminal", args=args_a)["action"] == "block"
+    assert plugin._on_pre_tool_call(tool_name="read_file", args=args_b) is None
+
+
+def test_settled_call_records_prune_after_window():
+    args = {"command": "echo hi"}
+    plugin._on_pre_tool_call(tool_name="terminal", args=args, tool_call_id="call-1")
+    plugin._on_post_tool_call(tool_name="terminal", args=args, result="ok", tool_call_id="call-1")
+    assert plugin._calls
+    plugin._prune_locked(plugin.time.time() + plugin.WINDOW_SECONDS + 1)
+    assert plugin._calls == {}

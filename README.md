@@ -43,8 +43,10 @@ makes no network calls or file writes.
   (default 120 s) and has not yet been warned about. The first such retry returns
   a block directive with guidance and marks the record as warned.
 - `pre_tool_call` remembers its argument key under `(session_id, task_id,
-  tool_call_id)` and `post_tool_call` uses that key, so arguments coerced by core
-  or rewritten by another hook between the two calls cannot bypass the guard.
+  tool_name, tool_call_id)` and `post_tool_call` uses that key, so arguments
+  coerced by core or rewritten by another hook between the two calls cannot
+  bypass the guard, and the same id reused for another tool cannot cross-wire
+  the two calls.
 - A second identical retry is allowed, so a loop cannot trap the agent.
 - A clean later result from `post_tool_call` clears the record for that tool and
   arguments. Only the first terminal `post_tool_call` per `tool_call_id` is

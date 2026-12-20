@@ -103,7 +103,7 @@ pytest tests -q
 hermes plugins validate .
 ```
 
-The GitHub Actions workflow runs the same checks on push and pull request.
+The GitHub Actions workflow runs the test suite on push and pull request. `hermes plugins validate .` needs a hermes-agent v1.0.x checkout: the last PyPI release of hermes-agent (0.19.0) predates the command, and hermes-agent does not build a wheel or sdist for pip, so CI runs the tests only.
 
 ## Changelog
 

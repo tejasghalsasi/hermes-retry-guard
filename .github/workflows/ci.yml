@@ -24,13 +24,8 @@ jobs:
       - name: Run tests
         run: pytest tests -q
 
-      # `hermes plugins validate` ships in hermes-agent v1.0.x. The last PyPI
-      # release of hermes-agent is 0.19.0, which has no `validate` subcommand,
-      # so the CLI is installed from the pinned upstream tag instead.
-      - name: Install Hermes (pinned upstream tag)
-        run: python -m pip install "git+https://github.com/NousResearch/hermes-agent.git@v1.0.8"
-
-      # Validates plugin.yaml, hook registration, capabilities, and the
-      # install security scan against the plugin in the repository root.
-      - name: Validate plugin
-        run: hermes plugins validate .
+      # `hermes plugins validate .` is not run here: the command ships in
+      # hermes-agent v1.0.x, the last PyPI release (0.19.0) predates it, and
+      # hermes-agent refuses to build a wheel/sdist ("distributed via the shell
+      # installer, Docker image, or Nix"), so CI cannot install the CLI.
+      # Run the validator from a hermes-agent v1.0.x checkout (see README).

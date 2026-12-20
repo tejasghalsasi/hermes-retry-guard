@@ -2,7 +2,9 @@
 
 A standalone Hermes plugin that makes retrying an uncertain tool call deliberate.
 When a tool call ends with a result that looks like an uncertain outcome (timeout,
-connection reset, broken pipe, HTTP 502-504, interrupted), the plugin remembers the
+connection reset, broken pipe, HTTP 502-504, interrupted) or Hermes reports an
+uncertain structured status (`status="timeout"`, an in-flight cancellation, or a
+timeout/connection-family `status`/`error_type` name), the plugin remembers the
 tool name and normalized arguments. If the agent then retries the same tool with the
 same arguments within the window (default 120 seconds), `pre_tool_call` returns a
 block directive asking the agent to verify the current state (read it back) or change
@@ -19,9 +21,13 @@ makes no network calls or file writes.
   interrupted, and similar) and uses the observer fields Hermes passes on the
   hook too (`status="timeout"`, a `cancellation` with `phase="in_flight"`, or a
   timeout/connection-family `status`/`error_type` name such as `TimeoutError`,
-  `ConnectionResetError`, `BrokenPipeError`, or `socket.timeout`; string or
-  enum-like values are normalized before matching).
+  `ConnectionResetError`, `BrokenPipeError`, or `socket.timeout`; names are
+  lowercased and stripped of non-alphanumerics before token matching, and string
+  or enum-like values — anything exposing a `.value` — are normalized first).
   Matching calls are recorded as `(tool_name, normalized_args)` in memory.
+  Arguments are canonicalized as sorted-key JSON, rendering values that are not
+  JSON-serializable with `repr` (`default=repr`); only if that fails does the key
+  fall back to a raw `repr(args)`, and unkeyable arguments are ignored.
   Hermes also fires `post_tool_call` for blocked calls and cancelled calls that
   never reached the tool (`status="blocked"` or `cancellation.phase="not_started"`);
   those are ignored so they neither arm the guard nor clear a live record.
@@ -70,7 +76,8 @@ No `config_schema` and no environment variables. Two module constants in
 
 - Best-effort string heuristic on the tool result: it can miss an uncertain outcome
   worded differently and can flag a clean result that merely mentions one of the
-  phrases.
+  phrases. Structured `status`/`error_type` matching is likewise name-based, so an
+  unfamiliar error class name can be missed.
 - It does not know whether a side effect actually happened.
 - State is per process and is not shared across processes or sessions.
 - After one warning the identical retry is allowed by design; this is a guard rail,
@@ -92,6 +99,10 @@ hermes plugins validate .
 ```
 
 The GitHub Actions workflow runs the same checks on push and pull request.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2).
 
 ## License
 

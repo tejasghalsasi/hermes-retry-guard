@@ -304,3 +304,120 @@ def test_cap_evicts_oldest():
     # The first inserted entry should have been evicted; a recent one retained.
     assert plugin._on_pre_tool_call(tool_name="terminal", args={"i": 0}) is None
     assert plugin._on_pre_tool_call(tool_name="terminal", args={"i": plugin.MAX_ENTRIES + 9})["action"] == "block"
+
+
+class _EnumLike:
+    def __init__(self, value):
+        self.value = value
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        "TimeoutError",
+        "ConnectionResetError",
+        "ConnectionAbortedError",
+        "BrokenPipeError",
+        "ConnectionError",
+        "socket.timeout",
+        "ReadTimeout",
+        "ConnectTimeoutError",
+        "Timeout Error",
+        "connection_reset",
+        "connection reset error",
+        "TIMEDOUT",
+    ],
+)
+def test_structured_error_type_arms_without_result_or_message_keywords(error_type):
+    args = {"command": "curl https://example.test"}
+    _post(args=args, result='{"ok": true}', status="error", error_type=error_type)
+    assert _pre(args=args)["action"] == "block", error_type
+
+
+def test_structured_status_name_arms_without_result_keyword():
+    args = {"command": "slow"}
+    _post(args=args, result="{}", status="Read_Timeout")
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_non_uncertain_error_types_do_not_arm():
+    for error_type in ("plugin_block", "tool_error", "invalid_tool_arguments", "user_interrupt"):
+        plugin._reset_state()
+        args = {"command": "echo ok"}
+        _post(args=args, result="{}", status="error", error_type=error_type)
+        assert _pre(args=args) is None, error_type
+
+
+def test_enum_like_status_and_error_type_are_normalized():
+    args = {"command": "slow"}
+    _post(args=args, result="{}", status=_EnumLike("timeout"))
+    assert _pre(args=args)["action"] == "block"
+
+    plugin._reset_state()
+    args = {"command": "reset"}
+    _post(args=args, result="{}", status=_EnumLike("error"), error_type=_EnumLike("ConnectionResetError"))
+    assert _pre(args=args)["action"] == "block"
+
+    # Enum-like blocked status is still ignored even with timeout wording/error_type.
+    plugin._reset_state()
+    args = {"command": "blocked"}
+    _post(
+        args=args,
+        result="timed out",
+        status=_EnumLike("blocked"),
+        error_type=_EnumLike("TimeoutError"),
+        error_message="timeout",
+    )
+    assert _pre(args=args) is None
+
+    # ...and does not clear a live uncertain record.
+    _post(args=args, result="operation timed out")
+    _post(args=args, result="blocked", status=_EnumLike("blocked"), error_type=_EnumLike("BrokenPipeError"))
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_enum_like_cancellation_phase_is_normalized():
+    args = {"command": "rm -rf build"}
+    _post(
+        args=args,
+        result="Tool execution cancelled.",
+        status=_EnumLike("cancelled"),
+        cancellation={"issuer": "user", "phase": _EnumLike("in_flight")},
+    )
+    assert _pre(args=args)["action"] == "block"
+
+    plugin._reset_state()
+    args = {"command": "rm -rf other"}
+    _post(
+        args=args,
+        result="timed out",
+        status=_EnumLike("cancelled"),
+        error_type=_EnumLike("ConnectionResetError"),
+        cancellation={"issuer": "user", "phase": _EnumLike("not_started")},
+    )
+    assert _pre(args=args) is None
+
+
+def test_make_key_uses_default_repr_before_raw_repr_fallback():
+    class Thing:
+        def __repr__(self):
+            return "Thing<1>"
+
+    args = {"thing": Thing(), "b": 2}
+    key = plugin._make_key("terminal", args)
+    assert key == ("terminal", '{"b":2,"thing":"Thing<1>"}')
+
+    # Distinct instances with identical repr are treated as identical args.
+    _post(args={"thing": Thing()}, result="timed out")
+    assert _pre(args={"thing": Thing()})["action"] == "block"
+
+
+def test_make_key_falls_back_to_none_when_repr_fails():
+    class BadRepr:
+        def __repr__(self):
+            raise ValueError("no repr")
+
+    args = {"bad": BadRepr()}
+    assert plugin._make_key("terminal", args) is None
+    plugin._on_post_tool_call(tool_name="terminal", args=args, result="timed out")
+    assert plugin._on_pre_tool_call(tool_name="terminal", args=args) is None

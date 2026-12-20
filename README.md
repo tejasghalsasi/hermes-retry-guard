@@ -17,7 +17,10 @@ makes no network calls or file writes.
 - `post_tool_call` inspects the tool result with a best-effort string heuristic for
   uncertain outcomes (timeout, connection reset, broken pipe, 502, 503, 504,
   interrupted, and similar) and uses the observer fields Hermes passes on the
-  hook too (`status="timeout"`, or a `cancellation` with `phase="in_flight"`).
+  hook too (`status="timeout"`, a `cancellation` with `phase="in_flight"`, or a
+  timeout/connection-family `status`/`error_type` name such as `TimeoutError`,
+  `ConnectionResetError`, `BrokenPipeError`, or `socket.timeout`; string or
+  enum-like values are normalized before matching).
   Matching calls are recorded as `(tool_name, normalized_args)` in memory.
   Hermes also fires `post_tool_call` for blocked calls and cancelled calls that
   never reached the tool (`status="blocked"` or `cancellation.phase="not_started"`);

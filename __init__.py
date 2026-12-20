@@ -3,7 +3,9 @@
 Watches ``post_tool_call`` for results that look like an uncertain outcome
 (timeout, connection reset, 5xx gateway error, ...), plus the observer
 contract's structured signals (``status="timeout"``, an in-flight
-cancellation). When the same tool is then called again with identical
+cancellation, or a timeout/connection-family ``status``/``error_type`` name).
+``status``/``error_type`` may be strings or enum-like objects and are
+normalized before comparison. When the same tool is then called again with identical
 arguments within ``WINDOW_SECONDS``, ``pre_tool_call`` blocks it once with a
 directive to verify state first. A second attempt is always allowed so the
 agent is never trapped.
@@ -35,6 +37,21 @@ UNCERTAIN_PATTERN = (
 )
 _UNCERTAIN_RE = re.compile(UNCERTAIN_PATTERN, re.IGNORECASE)
 
+# Structured status / error_type names (already lowercased and stripped of
+# spaces, underscores, dots, ...) that mean the call may have acted.
+_STRUCTURED_UNCERTAIN_FAMILIES = (
+    "timeout",
+    "timedout",
+    "connectionreset",
+    "connectionaborted",
+    "brokenpipe",
+    "connectionerror",
+    "sockettimeout",
+    "readtimeout",
+    "connecttimeout",
+)
+_NAME_STRIP_RE = re.compile(r"[^a-z0-9]+")
+
 _BLOCK_MESSAGE = (
     "The previous identical call ended in an uncertain outcome and may have taken "
     "effect; verify the current state by reading it back or change the arguments "
@@ -52,6 +69,35 @@ def _reset_state() -> None:
         _state.clear()
 
 
+def _normalize_signal(value: Any) -> str:
+    """Stringify a status/error_type that may be a str or an enum-like object."""
+    if value is None:
+        return ""
+    try:
+        value = getattr(value, "value", value)
+    except Exception:
+        return ""
+    if value is None:
+        return ""
+    try:
+        return str(value)
+    except Exception:
+        return ""
+
+
+def _normalize_name(value: Any) -> str:
+    """Lowercase and strip non-alphanumerics for structured-name matching."""
+    return _NAME_STRIP_RE.sub("", _normalize_signal(value).lower())
+
+
+def _is_structured_uncertain(status_name: str, error_type_name: str) -> bool:
+    """True when a normalized status or error_type names an uncertain family."""
+    for candidate in (status_name, error_type_name):
+        if candidate and any(token in candidate for token in _STRUCTURED_UNCERTAIN_FAMILIES):
+            return True
+    return False
+
+
 def _make_key(tool_name: Any, args: Any) -> Optional[tuple[str, str]]:
     """Build a stable key for (tool_name, args). Returns None if args cannot be keyed."""
     if not isinstance(tool_name, str) or not isinstance(args, dict):
@@ -60,9 +106,12 @@ def _make_key(tool_name: Any, args: Any) -> Optional[tuple[str, str]]:
         canonical = json.dumps(args, sort_keys=True, separators=(",", ":"))
     except Exception:
         try:
-            canonical = repr(args)
+            canonical = json.dumps(args, sort_keys=True, separators=(",", ":"), default=repr)
         except Exception:
-            return None
+            try:
+                canonical = repr(args)
+            except Exception:
+                return None
     return (tool_name, canonical)
 
 
@@ -130,9 +179,13 @@ def _on_post_tool_call(
         key = _make_key(tool_name, args)
         if key is None:
             return
-        if status == "blocked":
+        status_str = _normalize_signal(status)
+        status_l = status_str.strip().lower()
+        if status_l == "blocked":
             return
-        cancel_phase = cancellation.get("phase") if isinstance(cancellation, dict) else None
+        cancel_phase = _normalize_signal(
+            cancellation.get("phase") if isinstance(cancellation, dict) else None
+        ).strip().lower()
         if cancel_phase == "not_started":
             return
         try:
@@ -141,12 +194,19 @@ def _on_post_tool_call(
             return
         if isinstance(error_message, str) and error_message:
             text = f"{text}\n{error_message}"
-        if isinstance(error_type, str) and error_type:
-            text = f"{text}\n{error_type}"
+        error_type_str = _normalize_signal(error_type)
+        if error_type_str:
+            text = f"{text}\n{error_type_str}"
         # Structured outcomes the observer contract exposes even when the
         # result wording differs from the text heuristic (e.g. a mid-tool
-        # cancel whose result only says "Tool execution cancelled.").
-        uncertain = status == "timeout" or cancel_phase == "in_flight" or bool(_UNCERTAIN_RE.search(text))
+        # cancel whose result only says "Tool execution cancelled.", or an
+        # error_type like TimeoutError / ConnectionResetError / socket.timeout).
+        uncertain = (
+            status_l == "timeout"
+            or cancel_phase == "in_flight"
+            or _is_structured_uncertain(_normalize_name(status_str), _normalize_name(error_type_str))
+            or bool(_UNCERTAIN_RE.search(text))
+        )
         now = time.time()
         with _lock:
             _prune_locked(now)

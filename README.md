@@ -27,24 +27,34 @@ makes no network calls or file writes.
   stripped of non-alphanumerics before token matching, and string or enum-like
   values — anything exposing a `.value` — are normalized first). `cancellation`
   may be a dict/Mapping, an object with a `phase` attribute, or a bare phase
-  string. Matching calls are recorded as `(tool_name, normalized_args)` in memory.
-  Arguments are canonicalized as sorted-key JSON with a deterministic fallback
-  for values JSON cannot serialize (sets, cycles, non-JSON dict keys), so equal
-  arguments keep the same key; unkeyable arguments are ignored.
+  string. Matching calls are recorded as `(session_id, task_id, tool_name,
+  normalized_args)` in memory, so separate sessions and tasks never share or
+  clear each other's uncertain records. Arguments are canonicalized as sorted-key
+  JSON with a deterministic fallback for values JSON cannot serialize (sets,
+  cycles, non-JSON dict keys), so equal arguments keep the same key; unkeyable
+  arguments are ignored.
   Hermes also fires `post_tool_call` for blocked calls, `invalid_tool_arguments`
   parse failures, and cancelled calls that never reached the tool
   (`status="blocked"` or `cancellation.phase="not_started"`); those are ignored
   so they neither arm the guard nor clear a live record. A result object whose
   string conversion raises never clears a live record.
 - `pre_tool_call` checks whether the same tool is being called with the same
-  arguments while an uncertain record is live (default 120 s) and has not yet been
-  warned about. The first such retry returns a block directive with guidance and
-  marks the record as warned.
+  arguments in the same session/task scope while an uncertain record is live
+  (default 120 s) and has not yet been warned about. The first such retry returns
+  a block directive with guidance and marks the record as warned.
+- `pre_tool_call` remembers its argument key under `(session_id, task_id,
+  tool_name, tool_call_id)` and `post_tool_call` uses that key, so arguments
+  coerced by core or rewritten by another hook between the two calls cannot
+  bypass the guard, and the same id reused for another tool cannot cross-wire
+  the two calls.
 - A second identical retry is allowed, so a loop cannot trap the agent.
 - A clean later result from `post_tool_call` clears the record for that tool and
-  arguments.
-- State is in-memory per process, bounded to 512 entries; entries expire after the
-  window.
+  arguments. Only the first terminal `post_tool_call` per `tool_call_id` is
+  applied; a late duplicate post is ignored and can neither clear nor re-arm an
+  uncertain record.
+- State is in-memory per process, bounded to 512 entries per map (retry records and
+  call correlations). Retry records and posted call correlations expire after the
+  window; unposted call correlations are evicted only by the 512-entry cap.
 
 ## Install
 
@@ -84,7 +94,8 @@ No `config_schema` and no environment variables. Two module constants in
   phrases. Structured `status`/`error_type` matching is likewise name-based, so an
   unfamiliar error class name can be missed.
 - It does not know whether a side effect actually happened.
-- State is per process and is not shared across processes or sessions.
+- State is per process and scoped per session/task; it is never shared across
+  processes or sessions.
 - After one warning the identical retry is allowed by design; this is a guard rail,
   not a hard lock.
 
@@ -107,7 +118,7 @@ The GitHub Actions workflow runs the test suite on push and pull request. `herme
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2).
+See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2, 0.1.3, 0.1.4).
 
 ## License
 

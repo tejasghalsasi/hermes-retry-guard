@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-20
+
+### Added
+
+- 9 regression tests in `tests/test_retry_guard_v014_regressions.py`
+  (107 tests pass).
+
+### Fixed
+
+- Retry state is scoped per `(session_id, task_id, tool_name, normalized_args)`
+  instead of one global `(tool_name, normalized_args)` record, so concurrent
+  sessions and tasks no longer share or clear each other's uncertain records.
+- `pre_tool_call` and `post_tool_call` are correlated by `(tool_name, tool_call_id)`
+  within the same session/task scope: the pre-call key is kept and used for the post
+  update, so core coercing arguments or a modifying hook cannot bypass the guard.
+  Call-correlation state is bounded to `MAX_ENTRIES` and settled entries expire
+  after the window.
+- The first terminal `post_tool_call` per `tool_call_id` wins; a late duplicate
+  post is ignored and can neither clear a live uncertain record nor re-arm one
+  after a clean result.
+
 ## [0.1.3] - 2026-12-20
 
 ### Added

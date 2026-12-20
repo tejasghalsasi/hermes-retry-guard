@@ -35,8 +35,17 @@ UNCERTAIN_PATTERN = (
     r"timed out|timeout|timedout|etimedout|deadline exceeded|connection reset|"
     r"connection aborted|connection closed|closed connection|broken pipe|"
     r"econnreset|socket hang up|gateway timeout|502 bad gateway|"
-    r"503 service unavailable|504|network is unreachable|"
-    r"could not resolve host|interrupted"
+    r"503 service unavailable|network is unreachable|could not resolve host|"
+    # 504 counts only as an HTTP/status code, never as a bare digit substring
+    # ("line 1504", "5040", or an ordinary "line 504: ok" file line must not
+    # arm the guard). The word "interrupted" is matched only as a whole word,
+    # so "uninterrupted" is not an uncertain outcome.
+    r"\bhttp(?:/\d(?:\.\d)?)?(?:\s+status(?:\s+code)?)?[\s:=#-]*504\b|"
+    r"\b(?:status|status[_\s-]?code|http[_\s-]?status|(?:error|response)[_\s-]?code)\b"
+    r"[\s:=#\"'-]*504\b|"
+    r"\b504\b\s*(?:gateway\s*time-?out|bad\s+gateway)\b|"
+    r"\b(?:gateway\s+time-?out|bad\s+gateway)\b[\s:(\-]*504\b|"
+    r"\binterrupted\b"
 )
 _UNCERTAIN_RE = re.compile(UNCERTAIN_PATTERN, re.IGNORECASE)
 
@@ -64,18 +73,32 @@ _BLOCK_MESSAGE = (
     "before retrying."
 )
 
-# (session_id, task_id, tool_name, canonical_args) -> {"status": "uncertain" | "warned", "ts": float}
+# (session_id, task_id, tool_name, canonical_args) ->
+#     {"status": "uncertain" | "warned", "ts": float, "arm_seq": int}
 _state: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-# (session_id, task_id, tool_name, tool_call_id) -> {"pre_key": state key | None, "posted": bool, "ts": float}
+# (session_id, task_id, tool_name, tool_call_id) ->
+#     {"pre_key": state key | None, "pre_seq": int | None, "posted": bool, "ts": float}
 _calls: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+# Monotonic ordering token assigned under _lock to every pre_tool_call and every
+# uncertain-arm event. Lets a clean post tell whether its call started before or
+# after the uncertainty it might clear, even when timestamps are equal.
+_seq = 0
 _lock = threading.Lock()
+
+
+def _next_seq_locked() -> int:
+    global _seq
+    _seq += 1
+    return _seq
 
 
 def _reset_state() -> None:
     """Clear all in-memory state (used by tests)."""
+    global _seq
     with _lock:
         _state.clear()
         _calls.clear()
+        _seq = 0
 
 
 def _normalize_signal(value: Any) -> str:
@@ -263,9 +286,10 @@ def _on_pre_tool_call(
             if call_key is not None:
                 call: Optional[dict[str, Any]] = _calls.get(call_key)
                 if call is None:
-                    call = {"pre_key": None, "posted": False, "ts": now}
+                    call = {"pre_key": None, "pre_seq": None, "posted": False, "ts": now}
                     _calls[call_key] = call
                 call["pre_key"] = key
+                call["pre_seq"] = _next_seq_locked()
                 call["posted"] = False
                 call["ts"] = now
                 _evict_oldest_call_locked()
@@ -342,12 +366,13 @@ def _on_post_tool_call(
         with _lock:
             _prune_locked(now)
             effective_key: tuple[str, str, str, str] = key
+            call: Optional[dict[str, Any]] = None
             if call_key is not None:
-                call: Optional[dict[str, Any]] = _calls.get(call_key)
+                call = _calls.get(call_key)
                 if call is not None and call["posted"]:
                     return
                 if call is None:
-                    call = {"pre_key": None, "posted": False, "ts": now}
+                    call = {"pre_key": None, "pre_seq": None, "posted": False, "ts": now}
                     _calls[call_key] = call
                     _evict_oldest_call_locked()
                 call["posted"] = True
@@ -355,10 +380,26 @@ def _on_post_tool_call(
                 if call["pre_key"] is not None:
                     effective_key = call["pre_key"]
             if uncertain:
-                _state[effective_key] = {"status": "uncertain", "ts": now}
+                _state[effective_key] = {
+                    "status": "uncertain",
+                    "ts": now,
+                    "arm_seq": _next_seq_locked(),
+                }
                 _evict_oldest_locked()
             else:
-                _state.pop(effective_key, None)
+                entry = _state.get(effective_key)
+                if entry is None:
+                    return
+                # Core runs identical calls from one assistant message in
+                # parallel. A sibling whose pre_tool_call happened before the
+                # uncertain record was armed is not a verification of that
+                # outcome, so its clean result must not clear the record. Only
+                # a call that started after the arm (or a post with no observed
+                # pre, preserving the old clear-on-clean behavior) clears it.
+                call_pre_seq = call.get("pre_seq") if call is not None else None
+                if call_pre_seq is not None and call_pre_seq < entry.get("arm_seq", -1):
+                    return
+                del _state[effective_key]
     except Exception:
         return
 

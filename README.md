@@ -2,7 +2,8 @@
 
 A standalone Hermes plugin that makes retrying an uncertain tool call deliberate.
 When a tool call ends with a result that looks like an uncertain outcome (timeout,
-connection reset, broken pipe, HTTP 502-504, interrupted) or Hermes reports an
+connection reset, broken pipe, HTTP 502-504 status context, the whole word
+`interrupted`) or Hermes reports an
 uncertain structured status (`status="timeout"`, an in-flight cancellation, or a
 timeout/connection-family `status`/`error_type` name), the plugin remembers the
 tool name and normalized arguments. If the agent then retries the same tool with the
@@ -18,8 +19,10 @@ makes no network calls or file writes.
   middleware, no environment variables, no dependencies.
 - `post_tool_call` inspects the tool result with a best-effort string heuristic for
   uncertain outcomes (timeout, deadline exceeded, connection reset, closed
-  connection, broken pipe, 502, 503, 504, interrupted, and similar) and uses the
-  observer fields Hermes passes on the hook too (`status="timeout"`, a
+  connection, broken pipe, 502, 503, and 504 in an HTTP/status-code context such
+  as `HTTP 504`, `504 Gateway Timeout`, or `status: 504`; the whole word
+  `interrupted`; and similar), and uses the observer fields Hermes passes on the
+  hook too (`status="timeout"`, a
   `cancellation` with `phase="in_flight"`, or a timeout/connection-family
   `status`/`error_type` name such as `TimeoutError`, `DeadlineExceeded`,
   `ConnectionResetError`, `RemoteDisconnected`, `BrokenPipeError`,
@@ -49,9 +52,13 @@ makes no network calls or file writes.
   the two calls.
 - A second identical retry is allowed, so a loop cannot trap the agent.
 - A clean later result from `post_tool_call` clears the record for that tool and
-  arguments. Only the first terminal `post_tool_call` per `tool_call_id` is
-  applied; a late duplicate post is ignored and can neither clear nor re-arm an
-  uncertain record.
+  arguments when the call started after the uncertain outcome was recorded. Core
+  runs identical calls from one assistant message in parallel, so a clean result
+  from a concurrent sibling whose `pre_tool_call` happened before the uncertain
+  record was armed does not clear it; a clean post with no observed pre keeps
+  the clear-on-clean behavior. Only the first terminal `post_tool_call` per
+  `tool_call_id` is applied; a late duplicate post is ignored and can neither
+  clear nor re-arm an uncertain record.
 - State is in-memory per process, bounded to 512 entries per map (retry records and
   call correlations). Retry records and posted call correlations expire after the
   window; unposted call correlations are evicted only by the 512-entry cap.
@@ -90,9 +97,11 @@ No `config_schema` and no environment variables. Two module constants in
 ## Limitations
 
 - Best-effort string heuristic on the tool result: it can miss an uncertain outcome
-  worded differently and can flag a clean result that merely mentions one of the
-  phrases. Structured `status`/`error_type` matching is likewise name-based, so an
-  unfamiliar error class name can be missed.
+  worded differently and can flag a clean result that mentions one of the phrases
+  in HTTP/status context (or the whole word `interrupted`). A bare `504` with no
+  status wording is not treated as uncertain. Structured `status`/`error_type`
+  matching is likewise name-based, so an unfamiliar error class name can be
+  missed.
 - It does not know whether a side effect actually happened.
 - State is per process and scoped per session/task; it is never shared across
   processes or sessions.
@@ -118,7 +127,7 @@ The GitHub Actions workflow runs the test suite on push and pull request. `herme
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2, 0.1.3, 0.1.4).
+See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5).
 
 ## License
 

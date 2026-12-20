@@ -17,20 +17,25 @@ makes no network calls or file writes.
 - Registers only two hooks: `pre_tool_call` and `post_tool_call`. No tools, no
   middleware, no environment variables, no dependencies.
 - `post_tool_call` inspects the tool result with a best-effort string heuristic for
-  uncertain outcomes (timeout, connection reset, broken pipe, 502, 503, 504,
-  interrupted, and similar) and uses the observer fields Hermes passes on the
-  hook too (`status="timeout"`, a `cancellation` with `phase="in_flight"`, or a
-  timeout/connection-family `status`/`error_type` name such as `TimeoutError`,
-  `ConnectionResetError`, `BrokenPipeError`, or `socket.timeout`; names are
-  lowercased and stripped of non-alphanumerics before token matching, and string
-  or enum-like values — anything exposing a `.value` — are normalized first).
-  Matching calls are recorded as `(tool_name, normalized_args)` in memory.
-  Arguments are canonicalized as sorted-key JSON, rendering values that are not
-  JSON-serializable with `repr` (`default=repr`); only if that fails does the key
-  fall back to a raw `repr(args)`, and unkeyable arguments are ignored.
-  Hermes also fires `post_tool_call` for blocked calls and cancelled calls that
-  never reached the tool (`status="blocked"` or `cancellation.phase="not_started"`);
-  those are ignored so they neither arm the guard nor clear a live record.
+  uncertain outcomes (timeout, deadline exceeded, connection reset, closed
+  connection, broken pipe, 502, 503, 504, interrupted, and similar) and uses the
+  observer fields Hermes passes on the hook too (`status="timeout"`, a
+  `cancellation` with `phase="in_flight"`, or a timeout/connection-family
+  `status`/`error_type` name such as `TimeoutError`, `DeadlineExceeded`,
+  `ConnectionResetError`, `RemoteDisconnected`, `BrokenPipeError`,
+  `thread_missing_result`, or `socket.timeout`; names are lowercased and
+  stripped of non-alphanumerics before token matching, and string or enum-like
+  values — anything exposing a `.value` — are normalized first). `cancellation`
+  may be a dict/Mapping, an object with a `phase` attribute, or a bare phase
+  string. Matching calls are recorded as `(tool_name, normalized_args)` in memory.
+  Arguments are canonicalized as sorted-key JSON with a deterministic fallback
+  for values JSON cannot serialize (sets, cycles, non-JSON dict keys), so equal
+  arguments keep the same key; unkeyable arguments are ignored.
+  Hermes also fires `post_tool_call` for blocked calls, `invalid_tool_arguments`
+  parse failures, and cancelled calls that never reached the tool
+  (`status="blocked"` or `cancellation.phase="not_started"`); those are ignored
+  so they neither arm the guard nor clear a live record. A result object whose
+  string conversion raises never clears a live record.
 - `pre_tool_call` checks whether the same tool is being called with the same
   arguments while an uncertain record is live (default 120 s) and has not yet been
   warned about. The first such retry returns a block directive with guidance and

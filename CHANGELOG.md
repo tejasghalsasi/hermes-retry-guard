@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-20
+
+### Added
+
+- Structured outcome detection also recognizes `DeadlineExceeded`
+  (`_PeerResponseDeadlineExceeded`), disconnect-family names
+  (`RemoteDisconnected`, `ServerDisconnectedError`) and `thread_missing_result`;
+  the text heuristic also matches `deadline exceeded` and `closed connection`.
+- `cancellation` is accepted as a dict/Mapping, an object exposing a `phase`
+  attribute, or a bare phase string (`in_flight` / `not_started`).
+- 58 edge-case regression tests in `tests/test_retry_guard_edges.py`.
+
+### Fixed
+
+- A tool result whose string conversion raises no longer drops structured
+  `status` / `error_type` / `error_message` signals, and an unreadable clean
+  result no longer clears a live uncertain record.
+- `invalid_tool_arguments` parse failures (the tool was never dispatched) are
+  ignored like blocked / `not_started` paths; they no longer clear a live
+  uncertain record.
+- Argument keying is deterministic for values JSON cannot serialize (sets,
+  cycles, non-JSON dict keys), so identical arguments still block the retry.
+
 ## [0.1.2] - 2026-12-20
 
 ### Added

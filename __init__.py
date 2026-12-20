@@ -40,9 +40,10 @@ UNCERTAIN_PATTERN = (
     # ("line 1504", "5040", or an ordinary "line 504: ok" file line must not
     # arm the guard). The word "interrupted" is matched only as a whole word,
     # so "uninterrupted" is not an uncertain outcome.
-    r"\bhttp(?:/\d(?:\.\d)?)?(?:\s+status(?:\s+code)?)?[\s:=#-]*504\b|"
-    r"\b(?:status|status[_\s-]?code|http[_\s-]?status|(?:error|response)[_\s-]?code)\b"
-    r"[\s:=#\"'-]*504\b|"
+    r"\bhttp(?:/\d(?:\.\d)?)?(?:[_\s-]*(?:status(?:[_\s-]?code)?|error|response))?"
+    r"[\s:=#\"'()\-]*504\b|"
+    r"\b(?:status(?:[_\s-]?code)?|http[_\s-]?(?:status(?:[_\s-]?code)?|code)|"
+    r"(?:error|response)(?:[_\s-]?code)?)[\s:=#\"'()\-]*504\b|"
     r"\b504\b\s*(?:gateway\s*time-?out|bad\s+gateway)\b|"
     r"\b(?:gateway\s+time-?out|bad\s+gateway)\b[\s:(\-]*504\b|"
     r"\binterrupted\b"
@@ -64,6 +65,7 @@ _STRUCTURED_UNCERTAIN_FAMILIES = (
     "readtimeout",
     "connecttimeout",
     "threadmissingresult",
+    "interrupted",
 )
 _NAME_STRIP_RE = re.compile(r"[^a-z0-9]+")
 

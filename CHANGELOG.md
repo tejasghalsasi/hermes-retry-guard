@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-20
+
+### Added
+
+- 17 regression tests in `tests/test_retry_guard_v016_regressions.py`
+  (152 tests pass).
+
+### Fixed
+
+- The v0.1.5 `504` context regex no longer drops common real HTTP 504
+  result forms: curl's `returned error: 504`, `HTTP error 504`,
+  `HTTP response 504`, nginx-style `HTTP/1.1" 504`, JSON
+  `{"http_code": 504}` and `Error: 504` all arm the guard again. Bare
+  digit substrings (`1504`, `5040`) and benign text (`line 504: ok`,
+  `status of 504 files`) still do not.
+- Structured `error_type` names containing `interrupted`
+  (`InterruptedError`, `tool_interrupted`, `ToolExecutionInterrupted`)
+  arm the guard again; literal `uninterrupted` result text still does
+  not.
+
 ## [0.1.5] - 2026-12-20
 
 ### Added

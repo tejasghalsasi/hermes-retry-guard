@@ -11,10 +11,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.14
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Install test dependencies
         run: |
@@ -24,12 +24,11 @@ jobs:
       - name: Run tests
         run: pytest tests -q
 
-      # Assumes `hermes-agent` is published on PyPI under that distribution
-      # name (matching NousResearch/hermes-agent's pyproject.toml) and exposes
-      # the `hermes` CLI entrypoint. If Hermes is not yet on PyPI for the
-      # target release, install it from the hermes-agent repo instead.
-      - name: Install Hermes
-        run: python -m pip install hermes-agent
+      # `hermes plugins validate` ships in hermes-agent v1.0.x. The last PyPI
+      # release of hermes-agent is 0.19.0, which has no `validate` subcommand,
+      # so the CLI is installed from the pinned upstream tag instead.
+      - name: Install Hermes (pinned upstream tag)
+        run: python -m pip install "git+https://github.com/NousResearch/hermes-agent.git@v1.0.8"
 
       # Validates plugin.yaml, hook registration, capabilities, and the
       # install security scan against the plugin in the repository root.

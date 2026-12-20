@@ -16,8 +16,12 @@ makes no network calls or file writes.
   middleware, no environment variables, no dependencies.
 - `post_tool_call` inspects the tool result with a best-effort string heuristic for
   uncertain outcomes (timeout, connection reset, broken pipe, 502, 503, 504,
-  interrupted, and similar). Matching calls are recorded as
-  `(tool_name, normalized_args)` in memory.
+  interrupted, and similar) and uses the observer fields Hermes passes on the
+  hook too (`status="timeout"`, or a `cancellation` with `phase="in_flight"`).
+  Matching calls are recorded as `(tool_name, normalized_args)` in memory.
+  Hermes also fires `post_tool_call` for blocked calls and cancelled calls that
+  never reached the tool (`status="blocked"` or `cancellation.phase="not_started"`);
+  those are ignored so they neither arm the guard nor clear a live record.
 - `pre_tool_call` checks whether the same tool is being called with the same
   arguments while an uncertain record is live (default 120 s) and has not yet been
   warned about. The first such retry returns a block directive with guidance and

@@ -1,10 +1,18 @@
 """hermes-retry-guard — guard against blind retries after uncertain tool outcomes.
 
 Watches ``post_tool_call`` for results that look like an uncertain outcome
-(timeout, connection reset, 5xx gateway error, ...). When the same tool is
-then called again with identical arguments within ``WINDOW_SECONDS``,
-``pre_tool_call`` blocks it once with a directive to verify state first.
-A second attempt is always allowed so the agent is never trapped.
+(timeout, connection reset, 5xx gateway error, ...), plus the observer
+contract's structured signals (``status="timeout"``, an in-flight
+cancellation). When the same tool is then called again with identical
+arguments within ``WINDOW_SECONDS``, ``pre_tool_call`` blocks it once with a
+directive to verify state first. A second attempt is always allowed so the
+agent is never trapped.
+
+Upstream emits ``post_tool_call`` for blocked and cancelled calls too, with
+``status``, ``error_type``, ``error_message`` and ``cancellation`` fields. A
+blocked call, or a cancellation whose ``phase`` is ``"not_started"``, never
+reached its tool and is ignored here so it can neither arm the guard nor
+clear a live uncertain record.
 """
 
 from __future__ import annotations
@@ -105,21 +113,44 @@ def _on_post_tool_call(
     result: Any = "",
     task_id: str = "",
     duration_ms: Any = 0,
+    status: Any = None,
+    error_type: Any = None,
+    error_message: Any = None,
+    cancellation: Any = None,
     **_: Any,
 ) -> None:
-    """Record uncertain outcomes; clear the entry on a definitive result."""
+    """Record uncertain outcomes; clear the entry on a definitive result.
+
+    Upstream also fires ``post_tool_call`` on blocked and cancelled paths.
+    ``status="blocked"`` and ``cancellation={"phase": "not_started"}`` mean
+    the tool never ran, so those calls are ignored: they neither arm the
+    guard nor clear an existing uncertain record.
+    """
     try:
         key = _make_key(tool_name, args)
         if key is None:
+            return
+        if status == "blocked":
+            return
+        cancel_phase = cancellation.get("phase") if isinstance(cancellation, dict) else None
+        if cancel_phase == "not_started":
             return
         try:
             text = result if isinstance(result, str) else str(result)
         except Exception:
             return
+        if isinstance(error_message, str) and error_message:
+            text = f"{text}\n{error_message}"
+        if isinstance(error_type, str) and error_type:
+            text = f"{text}\n{error_type}"
+        # Structured outcomes the observer contract exposes even when the
+        # result wording differs from the text heuristic (e.g. a mid-tool
+        # cancel whose result only says "Tool execution cancelled.").
+        uncertain = status == "timeout" or cancel_phase == "in_flight" or bool(_UNCERTAIN_RE.search(text))
         now = time.time()
         with _lock:
             _prune_locked(now)
-            if _UNCERTAIN_RE.search(text):
+            if uncertain:
                 _state[key] = {"status": "uncertain", "ts": now}
                 _evict_oldest_locked()
             else:

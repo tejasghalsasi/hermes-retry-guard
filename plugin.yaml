@@ -1,5 +1,5 @@
 name: hermes-retry-guard
-version: 0.1.0
+version: 0.1.1
 description: "Block blind retries of tool calls whose previous identical call ended in an uncertain outcome (timeout, connection reset, 5xx) within a short window."
 provides_hooks:
   - pre_tool_call

@@ -44,17 +44,23 @@ def clean_state():
     plugin._reset_state()
 
 
-def _pre(tool="terminal", args=None, task_id="t1"):
-    return plugin._on_pre_tool_call(tool_name=tool, args=args if args is not None else {"command": "ls"}, task_id=task_id)
+def _pre(tool="terminal", args=None, task_id="t1", **extra):
+    return plugin._on_pre_tool_call(
+        tool_name=tool,
+        args=args if args is not None else {"command": "ls"},
+        task_id=task_id,
+        **extra,
+    )
 
 
-def _post(tool="terminal", args=None, result="", task_id="t1", duration_ms=5):
+def _post(tool="terminal", args=None, result="", task_id="t1", duration_ms=5, **extra):
     return plugin._on_post_tool_call(
         tool_name=tool,
         args=args if args is not None else {"command": "ls"},
         result=result,
         task_id=task_id,
         duration_ms=duration_ms,
+        **extra,
     )
 
 
@@ -102,6 +108,30 @@ def test_successful_result_clears_entry():
     assert _pre(tool="read_file", args=args) is None
 
 
+def test_identical_args_after_clean_success_are_allowed():
+    args = {"command": "echo ok"}
+    _post(args=args, result='{"output": "ok", "exit_code": 0}')
+    assert _pre(args=args) is None
+    _post(args=args, result="another clean result")
+    assert _pre(args=args) is None
+
+
+def test_unrelated_tool_with_same_args_is_allowed():
+    args = {"command": "curl https://example.test"}
+    _post(tool="terminal", args=args, result="operation timed out")
+    assert _pre(tool="read_file", args=args) is None
+    assert _pre(tool="terminal", args=args)["action"] == "block"
+
+
+def test_rearms_after_second_retry_is_allowed():
+    args = {"command": "curl https://example.test"}
+    _post(args=args, result="connection reset by peer")
+    assert _pre(args=args)["action"] == "block"
+    assert _pre(args=args) is None
+    _post(args=args, result="connection reset again")
+    assert _pre(args=args)["action"] == "block"
+
+
 def test_stale_entry_expires(monkeypatch):
     args = {"command": "sleep 1"}
     _post(args=args, result="Connection aborted")
@@ -110,6 +140,128 @@ def test_stale_entry_expires(monkeypatch):
     monkeypatch.setattr(plugin.time, "time", lambda: fake_now["t"])
     fake_now["t"] += plugin.WINDOW_SECONDS + 1.0
     assert _pre(args=args) is None
+
+
+def test_warned_entry_expires(monkeypatch):
+    args = {"command": "sleep 2"}
+    _post(args=args, result="Connection aborted")
+    assert _pre(args=args)["action"] == "block"
+
+    fake_now = {"t": plugin.time.time()}
+    monkeypatch.setattr(plugin.time, "time", lambda: fake_now["t"])
+    fake_now["t"] += plugin.WINDOW_SECONDS + 1.0
+    assert _pre(args=args) is None
+
+
+def test_entry_live_at_exact_window_boundary(monkeypatch):
+    now = {"t": plugin.time.time()}
+    monkeypatch.setattr(plugin.time, "time", lambda: now["t"])
+    _post(args={"k": "at"}, result="timeout")
+    _post(args={"k": "past"}, result="timeout")
+    now["t"] += plugin.WINDOW_SECONDS
+    assert _pre(args={"k": "at"})["action"] == "block"
+    now["t"] += 0.001
+    assert _pre(args={"k": "past"}) is None
+
+
+def test_blocked_post_does_not_arm_guard():
+    # Upstream fires post_tool_call with status="blocked" when a pre hook vetoed
+    # the call. The tool never ran, even if the block text mentions a timeout.
+    args = {"command": "curl https://example.test"}
+    _post(
+        args=args,
+        result="pre_tool_call plugin callback timed out or is still running",
+        status="blocked",
+        error_type="plugin_block",
+        error_message="pre_tool_call plugin callback timed out",
+    )
+    assert _pre(args=args) is None
+
+
+def test_blocked_post_does_not_clear_live_uncertainty():
+    args = {"command": "curl https://example.test"}
+    _post(args=args, result="operation timed out")
+    _post(args=args, result="blocked by another guardrail: timeout", status="blocked")
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_not_started_cancellation_ignored():
+    args = {"command": "curl https://example.test"}
+    _post(
+        args=args,
+        result="[Tool execution cancelled — terminal was skipped. timed out]",
+        status="cancelled",
+        cancellation={"issuer": "user", "phase": "not_started"},
+    )
+    assert _pre(args=args) is None
+
+    # And it must not clear an existing live uncertain record either.
+    _post(args=args, result="operation timed out")
+    _post(
+        args=args,
+        result="cancelled",
+        status="cancelled",
+        cancellation={"issuer": "user", "phase": "not_started"},
+    )
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_in_flight_cancellation_arms_even_with_generic_text():
+    args = {"command": "rm -rf build"}
+    _post(
+        args=args,
+        result="Tool execution cancelled.",
+        status="cancelled",
+        cancellation={"issuer": "user", "phase": "in_flight"},
+    )
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_timeout_status_arms_even_with_generic_result():
+    args = {"command": "slow-tool"}
+    _post(args=args, result="{}", status="timeout")
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_error_type_and_message_are_scanned():
+    args = {"url": "https://example.test"}
+    _post(
+        args=args,
+        result='{"error": "request failed"}',
+        status="error",
+        error_type="tool_timeout",
+        error_message="request timed out after 30s",
+    )
+    assert _pre(args=args)["action"] == "block"
+
+
+def test_upstream_payload_shape_is_accepted():
+    args = {"command": "curl https://example.test"}
+    ids = {
+        "session_id": "s-1",
+        "conversation_id": "c-1",
+        "tool_call_id": "tc-1",
+        "turn_id": "turn-1",
+        "api_request_id": "req-1",
+        "middleware_trace": [],
+        "telemetry_schema_version": "hermes.observer.v1",
+    }
+    _post(
+        args=args,
+        result="Error executing tool 'terminal': timed out after 30.0s",
+        status="timeout",
+        error_type="tool_timeout",
+        error_message="timed out after 30.0s",
+        cancellation={"issuer": "timeout", "phase": "in_flight"},
+        **ids,
+    )
+    resp = _pre(args=args, **ids)
+    assert isinstance(resp, dict)
+    assert resp["action"] == "block"
+    assert isinstance(resp["message"], str) and resp["message"]
+    # Blocked call's post_tool_call payload (status="blocked") must be tolerated.
+    assert _post(args=args, result=resp["message"], status="blocked", error_type="plugin_block",
+                 error_message=resp["message"], **ids) is None
 
 
 def test_non_dict_and_unserializable_args_do_not_raise():

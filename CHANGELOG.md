@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- 7 regression tests in `tests/test_retry_guard_v014_regressions.py`
-  (105 tests pass).
+- 9 regression tests in `tests/test_retry_guard_v014_regressions.py`
+  (107 tests pass).
 
 ### Fixed
 

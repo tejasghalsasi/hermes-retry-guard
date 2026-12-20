@@ -53,7 +53,8 @@ makes no network calls or file writes.
   applied; a late duplicate post is ignored and can neither clear nor re-arm an
   uncertain record.
 - State is in-memory per process, bounded to 512 entries per map (retry records and
-  call correlations); entries expire after the window.
+  call correlations). Retry records and posted call correlations expire after the
+  window; unposted call correlations are evicted only by the 512-entry cap.
 
 ## Install
 

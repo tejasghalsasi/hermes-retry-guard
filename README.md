@@ -127,7 +127,7 @@ The GitHub Actions workflow runs the test suite on push and pull request. `herme
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5).
+See [CHANGELOG.md](CHANGELOG.md) for release notes (0.1.0, 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.1.6).
 
 ## License
 

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-20
+
+### Added
+
+- 28 regression tests in `tests/test_retry_guard_v015_regressions.py`
+  (135 tests pass).
+
+### Fixed
+
+- Result-text heuristic no longer treats a bare `504` digit substring (`1504`,
+  `5040`, an ordinary `line 504: ok` file line) or `uninterrupted` as an
+  uncertain outcome. `504` must appear as an HTTP/status code (`HTTP 504`,
+  `504 Gateway Timeout`, `gateway timeout 504`, `status: 504`,
+  `status_code=504`), and `interrupted` must be a whole word.
+- A clean `post_tool_call` from a concurrent sibling call whose `pre_tool_call`
+  happened before the uncertain record was armed no longer clears that record.
+  Only a call that started after the arm (a genuine later verification) clears
+  it; a clean post with no observed pre keeps the previous clear-on-clean
+  behavior.
+
 ## [0.1.4] - 2026-12-20
 
 ### Added

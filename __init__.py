@@ -64,8 +64,10 @@ _BLOCK_MESSAGE = (
     "before retrying."
 )
 
-# (tool_name, canonical_args) -> {"status": "uncertain" | "warned", "ts": float}
-_state: dict[tuple[str, str], dict[str, Any]] = {}
+# (session_id, task_id, tool_name, canonical_args) -> {"status": "uncertain" | "warned", "ts": float}
+_state: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+# (session_id, task_id, tool_call_id) -> {"pre_key": state key | None, "posted": bool, "ts": float}
+_calls: dict[tuple[str, str, str], dict[str, Any]] = {}
 _lock = threading.Lock()
 
 
@@ -73,6 +75,7 @@ def _reset_state() -> None:
     """Clear all in-memory state (used by tests)."""
     with _lock:
         _state.clear()
+        _calls.clear()
 
 
 def _normalize_signal(value: Any) -> str:
@@ -176,6 +179,31 @@ def _make_key(tool_name: Any, args: Any) -> Optional[tuple[str, str]]:
     return (tool_name, canonical)
 
 
+def _scope_of(session_id: Any, task_id: Any) -> tuple[str, str]:
+    """Return the (session, task) scope that isolates state between concurrent calls."""
+    return (_normalize_signal(session_id).strip(), _normalize_signal(task_id).strip())
+
+
+def _scoped_key(
+    tool_name: Any, args: Any, session_id: Any, task_id: Any
+) -> Optional[tuple[str, str, str, str]]:
+    """Build the state key for one tool call, including its session/task scope."""
+    base = _make_key(tool_name, args)
+    if base is None:
+        return None
+    session, task = _scope_of(session_id, task_id)
+    return (session, task, base[0], base[1])
+
+
+def _call_key(session_id: Any, task_id: Any, tool_call_id: Any) -> Optional[tuple[str, str, str]]:
+    """Build the per-call correlation key, or None when no call id is available."""
+    call_id = _normalize_signal(tool_call_id)
+    if not call_id:
+        return None
+    session, task = _scope_of(session_id, task_id)
+    return (session, task, call_id)
+
+
 def _prune_locked(now: float) -> None:
     stale = [k for k, v in _state.items() if now - v["ts"] > WINDOW_SECONDS]
     for k in stale:
@@ -188,10 +216,18 @@ def _evict_oldest_locked() -> None:
         del _state[oldest]
 
 
+def _evict_oldest_call_locked() -> None:
+    while len(_calls) > MAX_ENTRIES:
+        oldest = min(_calls, key=lambda k: _calls[k]["ts"])
+        del _calls[oldest]
+
+
 def _on_pre_tool_call(
     tool_name: str = "",
     args: Optional[dict[str, Any]] = None,
     task_id: str = "",
+    session_id: Any = "",
+    tool_call_id: Any = "",
     **_: Any,
 ) -> Optional[dict[str, str]]:
     """Block one retry of a call whose previous identical run was uncertain.
@@ -200,18 +236,28 @@ def _on_pre_tool_call(
     degrades to allowing the call.
     """
     try:
-        key = _make_key(tool_name, args)
+        key = _scoped_key(tool_name, args, session_id, task_id)
         if key is None:
             return None
         now = time.time()
         with _lock:
             _prune_locked(now)
             entry = _state.get(key)
-            if entry is None:
-                return None
-            if entry["status"] == "uncertain" and now - entry["ts"] <= WINDOW_SECONDS:
+            if entry is not None and entry["status"] == "uncertain" and now - entry["ts"] <= WINDOW_SECONDS:
                 entry["status"] = "warned"
                 return {"action": "block", "message": _BLOCK_MESSAGE}
+            # Remember the args the model actually called with; core may coerce or
+            # rewrite them before dispatching and pass the final shape to post_tool_call.
+            call_key = _call_key(session_id, task_id, tool_call_id)
+            if call_key is not None:
+                call: Optional[dict[str, Any]] = _calls.get(call_key)
+                if call is None:
+                    call = {"pre_key": None, "posted": False, "ts": now}
+                    _calls[call_key] = call
+                call["pre_key"] = key
+                call["posted"] = False
+                call["ts"] = now
+                _evict_oldest_call_locked()
             return None
     except Exception:
         return None
@@ -227,6 +273,8 @@ def _on_post_tool_call(
     error_type: Any = None,
     error_message: Any = None,
     cancellation: Any = None,
+    session_id: Any = "",
+    tool_call_id: Any = "",
     **_: Any,
 ) -> None:
     """Record uncertain outcomes; clear the entry on a definitive result.
@@ -238,7 +286,7 @@ def _on_post_tool_call(
     existing uncertain record.
     """
     try:
-        key = _make_key(tool_name, args)
+        key = _scoped_key(tool_name, args, session_id, task_id)
         if key is None:
             return
         status_str = _normalize_signal(status)
@@ -279,13 +327,27 @@ def _on_post_tool_call(
             # live uncertain record on it, but still honor structured signals.
             return
         now = time.time()
+        call_key = _call_key(session_id, task_id, tool_call_id)
         with _lock:
             _prune_locked(now)
+            effective_key: tuple[str, str, str, str] = key
+            if call_key is not None:
+                call: Optional[dict[str, Any]] = _calls.get(call_key)
+                if call is not None and call["posted"]:
+                    return
+                if call is None:
+                    call = {"pre_key": None, "posted": False, "ts": now}
+                    _calls[call_key] = call
+                    _evict_oldest_call_locked()
+                call["posted"] = True
+                call["ts"] = now
+                if call["pre_key"] is not None:
+                    effective_key = call["pre_key"]
             if uncertain:
-                _state[key] = {"status": "uncertain", "ts": now}
+                _state[effective_key] = {"status": "uncertain", "ts": now}
                 _evict_oldest_locked()
             else:
-                _state.pop(key, None)
+                _state.pop(effective_key, None)
     except Exception:
         return
 
